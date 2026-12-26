@@ -1,0 +1,51 @@
+{
+  "name": "harness-mesh",
+  "version": "0.1.0",
+  "description": "Local-first, zero-dependency MCP mesh connecting Claude Code, Codex, and Antigravity over Markdown task contracts and zero-token OS waits.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "multi-agent",
+    "orchestration",
+    "markdown",
+    "local-first"
+  ],
+  "homepage": "https://github.com/OnourImpram/harness-mesh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OnourImpram/harness-mesh.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OnourImpram/harness-mesh/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Onour Impram",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "harness-mesh": "./bin/harness-mesh.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "start": "node bin/harness-mesh.mjs serve",
+    "doctor": "node bin/harness-mesh.mjs doctor",
+    "lint": "node scripts/lint.mjs",
+    "secret-scan": "node scripts/secret-scan.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm run lint && npm run test && npm run secret-scan",
+    "self-check": "node scripts/lint.mjs --self-test && node scripts/secret-scan.mjs --self-test"
+  }
+}
