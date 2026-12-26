@@ -1,12 +1,26 @@
 # harness-mesh
 
+[![CI](https://github.com/OnourImpram/harness-mesh/actions/workflows/check.yml/badge.svg)](https://github.com/OnourImpram/harness-mesh/actions/workflows/check.yml)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933.svg)](package.json)
+[![Dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen.svg)](package.json)
+
 Local-first, zero-dependency MCP mesh that lets **Claude Code**, **Codex**, and **Antigravity** discover live peer sessions, dispatch plain-Markdown task contracts, wait at zero token cost via OS file watches, and enforce Maker != Checker review hygiene.
 
 Talk to **one** executive harness; let all three coding tools execute, cross-check, and report back on the same local machine.
 
+![harness-mesh architecture](assets/social-preview.svg)
+
 ## Why This Exists
 
 Running Claude Code, Codex, and Antigravity side-by-side usually degrades into manual copy-pasting between terminals or fragile LLM polling loops that burn quota doing nothing.
+
+| Approach | Token Cost While Waiting | Cross-Tool (Claude + Codex + Antigravity) | Independent Review Audit | Dependencies / Cloud |
+| :--- | :--- | :--- | :--- | :--- |
+| Manual copy-paste between terminals | Zero | Manual | Ad-hoc | None |
+| Cron / LLM polling loop | High (burns quota on idle checks) | Fragile | None | Custom scripts |
+| Cloud multi-agent orchestrators | Medium-High | Vendor-locked | Varies | Heavy SDKs + remote state |
+| **`harness-mesh`** | **Zero (`fs.watch` OS signal)** | **Native (`inbox` / `spawn` / `queue` / `ide`)** | **Built-in Maker != Checker + `receipts.jsonl`** | **0 runtime deps · 100% local** |
 
 `harness-mesh` gives all three tools one tiny, zero-dependency MCP stdio bus (`2025-06-18`) backed by two clean local layers:
 
@@ -30,7 +44,7 @@ Running Claude Code, Codex, and Antigravity side-by-side usually degrades into m
   - YAML frontmatter   - sessions.json        - spawn  (claude / codex / agy)
   - Binding boundaries - inbox/<client>/      - queue  (codex queue --thread)
   - Appended reports   - receipts.jsonl       - ide    (Antigravity LS API)
-  - Vault / Mneme OK   - fs.watch signal      (stripped worker env, shell:false)
+  - Vault / Mneme OK   - fs.watch signal      (stripped env, shell:false)
 ```
 
 ## Core Design Guarantees
@@ -38,8 +52,8 @@ Running Claude Code, Codex, and Antigravity side-by-side usually degrades into m
 - **Zero external runtime dependencies:** Uses Node.js `>=22.0.0` built-in ESM modules only.
 - **Zero-token waits (`mesh_wait`):** Blocks on OS `fs.watch` signals until a task reaches a terminal state (`completed`, `blocked`, `failed`, `needs_approval`) or an unread inbox message arrives. Never polls an LLM.
 - **Maker != Checker guard:** Reporting completion on a `reviewer` task from the same client that dispatched it automatically flags `selfApprovalWarning: true` in both the Markdown contract and `receipts.jsonl`.
-- **Fail-closed privacy & secret scrubbing:** Linear depth-counting `<private>...</private>` removal (unclosed tags redact to EOF) plus 13 token/secret patterns run before anything is written to Markdown contracts, inboxes, reports, or worker log tails.
-- **Clean worker environments:** Spawned background workers run with `shell: false` and stripped provider API-key / host CSRF env variables (`cleanWorkerEnv`) so each CLI stays on its own local account cleanly.
+- **Fail-closed, chunk-safe redaction (`O(n)`):** Strict linear-time `<private>...</private>` removal (zero ReDoS; unclosed tags redact to EOF), 13 token/secret patterns (including prefixed env secrets, `github_pat_`, and PKCS#8 encrypted PEM keys), and a stateful streaming redactor for worker stdout/stderr pipes.
+- **Hardened process & state boundaries:** `shell: false`, strict non-leading-dash allowlists + `--` separators against CLI flag injection, stripped worker environments (`cleanWorkerEnv`), loopback-only Antigravity LS calls with `redirect: "error"`, null-prototype state maps, `O_EXCL` file locks, POSIX `0o700`/`0o600` runtime permissions, and bounded `4 MiB` MCP stdio framing. See [SECURITY.md](SECURITY.md).
 - **Every gate proves it can fail:** Both `scripts/lint.mjs` and `scripts/secret-scan.mjs` include `--self-test` positive and negative controls.
 
 ## Quickstart
@@ -123,9 +137,9 @@ Every MCP tool also has a matching subcommand on `harness-mesh <name>` for scrip
 | Mode | Target(s) | Mechanism | Best For |
 | :--- | :--- | :--- | :--- |
 | `inbox` | All | Writes a redacted JSON message to the target client's mailbox + triggers `events.signal` | Coordinating already-open interactive sessions across terminals/IDEs |
-| `spawn` | `claude-code`, `codex`, `antigravity` | Launches native CLI worker (`claude -p`/`--bg`, `codex exec`, or `agy stream-json`) with `shell: false`, stripped env, redacted log capture, and automatic exit report | Autonomous headless worker runs & parallel fan-outs |
+| `spawn` | `claude-code`, `codex`, `antigravity` | Launches native CLI worker (`claude -p`/`--bg`, `codex exec`, or `agy stream-json`) with `shell: false`, stripped env, chunk-safe redacted log capture, and automatic exit report | Autonomous headless worker runs & parallel fan-outs |
 | `queue` | `codex` | Runs `codex queue --thread <uuid> --message <brief> --resume` | Injecting follow-up work into an existing Codex thread |
-| `ide` | `antigravity` | Calls local `ConversationService/CreateConversation` when `ANTIGRAVITY_LS_ADDRESS` & `ANTIGRAVITY_CSRF_TOKEN` are present | Spawning a visible Antigravity IDE conversation from inside an Antigravity process |
+| `ide` | `antigravity` | Calls loopback `ConversationService/CreateConversation` when `ANTIGRAVITY_LS_ADDRESS` & `ANTIGRAVITY_CSRF_TOKEN` are present | Spawning a visible Antigravity IDE conversation from inside an Antigravity process |
 
 ## Workflow Pattern (One Executive, Three Harnesses)
 
@@ -144,7 +158,7 @@ Every MCP tool also has a matching subcommand on `harness-mesh <name>` for scrip
 ## Verification & Gates
 
 ```bash
-# Lint (syntax, shell:false, guarded spawn, LF) + unit/MCP integration tests + secret/path scan
+# Lint (syntax, shell:false, guarded spawn, LF) + unit/security/MCP integration tests + secret/path scan
 npm run check
 
 # Verify both gates' positive and negative self-tests (proves every gate can fail on planted defects)
@@ -158,19 +172,18 @@ npm run doctor
 
 | Area | Current Status | Notes |
 | :--- | :--- | :--- |
-| Windows 11 + Node 24 | **Measured locally** | Full `npm run check`, `npm run self-check`, `doctor`, and MCP stdio integration verified locally. |
-| macOS & Linux | **CI matrix configured (`NOT_RUN` locally)** | Cross-platform path logic (`defaultRuntimeDir`, `discoverLivePeers`) is unit-tested; live OS verification runs on GitHub Actions (`ubuntu-latest`, `macos-latest`, `windows-latest`, Node 22 & 24). |
+| Linux, macOS, Windows × Node 22 & 24 | **Measured in CI (6/6 pass)** | Automated GitHub Actions matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`) runs `npm run check`, `npm run self-check`, and `init` dry-run on every push and PR. |
 | Antigravity `mode="ide"` from external MCP clients | **Environment-gated** | Antigravity MCP host processes typically omit `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`. From Claude Code or Codex, use `mode="spawn"` (`agy` CLI) or `mode="inbox"`. |
 | Windows npm `codex.cmd` in custom paths | **Env-override supported** | Standard `%APPDATA%/npm/.../codex.js` and `codex.exe` on `PATH` are auto-discovered; non-standard nvm/volta layouts can set `HARNESS_MESH_CODEX_JS` or `HARNESS_MESH_CODEX_BIN`. |
 | Multi-machine / cloud sync | **Out of scope** | Strictly local-first by design. Sync `HARNESS_MESH_TASKS_DIR` via Git or your vault if needed; keep runtime state local. |
 
 ## Related Projects
 
-- [mneme](https://github.com/OnourImpram/mneme) — Local-first personal knowledge and memory system for coding agents.
+- [mneme](https://github.com/OnourImpram/mneme) — Plain-Markdown memory for Claude Code and MCP.
 - [claude-oauth](https://github.com/OnourImpram/claude-oauth) — Multi-provider OAuth CLI router for Claude Code.
-- [autofusion](https://github.com/OnourImpram/autofusion) — Automated multi-model synthesis and evaluation workflows.
-- [routeledger](https://github.com/OnourImpram/routeledger) — Auditable model routing and cost/latency ledger.
-- [mergen](https://github.com/OnourImpram/mergen) — Spec-driven development governance and verification skills.
+- [autofusion](https://github.com/OnourImpram/autofusion) — Cross-model review with executed checks and metadata-only receipts.
+- [routeledger](https://github.com/OnourImpram/routeledger) — Read-only, offline model routing ledger for Claude Code.
+- [mergen](https://github.com/OnourImpram/mergen) — Evidence-based completion verification gate.
 
 ## License
 

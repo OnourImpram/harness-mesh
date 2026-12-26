@@ -3,18 +3,93 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { cleanWorkerEnv, redactText } from "./redact.mjs";
-import { addTaskReport, getTask, TERMINAL_STATUSES, updateTask, writeInboxMessage } from "./store.mjs";
+import { cleanWorkerEnv, createStreamRedactor, redactText } from "./redact.mjs";
+import {
+  addTaskReport,
+  assertValidSessionId,
+  getTask,
+  TERMINAL_STATUSES,
+  updateTask,
+  writeInboxMessage,
+} from "./store.mjs";
 
 const execFileAsync = promisify(execFile);
+
+export const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$/u;
+const ALLOWED_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const MAX_CAPTURE_CHARS = 65_536;
+const DEFAULT_MAX_ACTIVE_SPAWNS = 16;
+
+let activeSpawns = 0;
+
+export function assertValidModel(model) {
+  if (typeof model !== "string" || !MODEL_RE.test(model)) {
+    throw new Error(`Invalid model identifier: must match ${MODEL_RE.source} and must not start with '-'.`);
+  }
+}
+
+export function assertSafeCwd(cwd, { mustExist = false } = {}) {
+  if (typeof cwd !== "string" || cwd.trim().length === 0 || /[\0\r\n]/u.test(cwd) || cwd.startsWith("-")) {
+    throw new Error("Invalid working directory (cwd).");
+  }
+  if (mustExist) {
+    const resolved = path.resolve(cwd);
+    let st;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      throw new Error("Working directory (cwd) does not exist.");
+    }
+    if (!st.isDirectory()) {
+      throw new Error("Working directory (cwd) is not a directory.");
+    }
+    return resolved;
+  }
+  return cwd;
+}
+
+/**
+ * Validates ANTIGRAVITY_LS_ADDRESS strictly as a loopback host:port (127.0.0.1, localhost, or [::1])
+ * with no credentials, path, query, or fragment to prevent SSRF and CSRF header exfiltration.
+ */
+export function buildLoopbackEndpoint(rawAddress, endpointPath) {
+  if (typeof rawAddress !== "string") {
+    throw new Error("Invalid ANTIGRAVITY_LS_ADDRESS: expected host:port.");
+  }
+  const trimmed = rawAddress.trim();
+  if (!trimmed || /[\s/@?#\0]/u.test(trimmed)) {
+    throw new Error("Invalid ANTIGRAVITY_LS_ADDRESS: unexpected URL characters.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(`http://${trimmed}`);
+  } catch {
+    throw new Error("Invalid ANTIGRAVITY_LS_ADDRESS: malformed address.");
+  }
+  if (!ALLOWED_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error("Refused non-loopback ANTIGRAVITY_LS_ADDRESS: only 127.0.0.1, localhost, or [::1] is permitted.");
+  }
+  const portNum = Number.parseInt(parsed.port, 10);
+  if (!/^\d+$/u.test(parsed.port) || portNum < 1 || portNum > 65535) {
+    throw new Error("Invalid ANTIGRAVITY_LS_ADDRESS: explicit numeric port (1..65535) required.");
+  }
+  if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    throw new Error("Invalid ANTIGRAVITY_LS_ADDRESS: authority-only host:port required.");
+  }
+  return `http://${parsed.host}${endpointPath}`;
+}
+
+function appendBounded(current, chunk, maxChars = MAX_CAPTURE_CHARS) {
+  const combined = current + chunk;
+  return combined.length > maxChars ? combined.slice(-maxChars) : combined;
+}
 
 function findOnPath(names, env = process.env, platform = process.platform) {
   const pathEnv = env.PATH || env.Path || "";
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
-  const exts =
-    platform === "win32"
-      ? (env.PATHEXT || ".EXE;.CMD;.BAT").split(";").filter(Boolean)
-      : [""];
+  // On Windows, shell:false cannot execute .cmd/.bat shims (Node >=22 throws EINVAL);
+  // only discover native .exe binaries on PATH.
+  const exts = platform === "win32" ? [".EXE"] : [""];
   for (const dir of dirs) {
     for (const name of names) {
       if (path.extname(name)) {
@@ -119,9 +194,10 @@ export function buildWorkerBrief(task) {
 /**
  * Discovers live/recent sessions across Claude Code, Codex, and Antigravity (fail-soft, metadata only).
  */
-export async function discoverLivePeers(env = process.env, platform = process.platform) {
+export async function discoverLivePeers(env = process.env, platform = process.platform, options = {}) {
   const bins = resolveBinaries(env, platform);
   const home = env.HOME || env.USERPROFILE || os.homedir();
+  const fetchImpl = options.fetchImpl || fetch;
   const result = {
     binaries: {
       claude: bins.claudeAvailable,
@@ -187,8 +263,10 @@ export async function discoverLivePeers(env = process.env, platform = process.pl
 
   if (bins.antigravityIdeAvailable) {
     try {
-      const resp = await fetch(`http://${env.ANTIGRAVITY_LS_ADDRESS}/product.v1.ConversationService/ListConversations`, {
+      const url = buildLoopbackEndpoint(env.ANTIGRAVITY_LS_ADDRESS, "/product.v1.ConversationService/ListConversations");
+      const resp = await fetchImpl(url, {
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           "Connect-Protocol-Version": "1",
@@ -208,7 +286,7 @@ export async function discoverLivePeers(env = process.env, platform = process.pl
         }));
       }
     } catch (err) {
-      result.antigravity.note = `ConversationService unreachable: ${err?.message || "error"}`;
+      result.antigravity.note = `ConversationService unreachable: ${redactText(err?.message || "error").text.slice(0, 160)}`;
     }
   } else {
     try {
@@ -241,6 +319,9 @@ export async function discoverLivePeers(env = process.env, platform = process.pl
 
 export function buildSpawnSpec(task, bins, { backgroundSession = false } = {}) {
   const brief = buildWorkerBrief(task);
+  assertSafeCwd(task.cwd, { mustExist: false });
+  if (task.model) assertValidModel(task.model);
+  if (task.targetSessionId) assertValidSessionId(task.targetSessionId, "target_session_id");
 
   if (task.to === "claude-code") {
     if (!bins.claudeAvailable) {
@@ -252,24 +333,24 @@ export function buildSpawnSpec(task, bins, { backgroundSession = false } = {}) {
       if (task.targetSessionId) args.push("--resume", task.targetSessionId);
       if (task.model) args.push("--model", task.model);
       args.push("--name", `mesh-${task.id.slice(-8)}`);
-      args.push(brief);
+      args.push("--", brief);
       return { command: bins.claudeBin, args, stdin: undefined, modeLabel: "claude-bg", parseMode: "plain" };
     }
     args.push("-p", "--output-format", "json");
     if (task.targetSessionId) args.push("--resume", task.targetSessionId);
     if (task.model) args.push("--model", task.model);
-    args.push(brief);
+    args.push("--", brief);
     return { command: bins.claudeBin, args, stdin: undefined, modeLabel: "claude-print", parseMode: "claude-json" };
   }
 
   if (task.to === "codex") {
     const subArgs = ["exec"];
     if (task.targetSessionId) {
-      subArgs.push("resume", task.targetSessionId, brief);
+      subArgs.push("resume", "--", task.targetSessionId, brief);
     } else {
       subArgs.push("-C", task.cwd);
       if (task.model) subArgs.push("-m", task.model);
-      subArgs.push(brief);
+      subArgs.push("--", brief);
     }
     const inv = codexInvocation(bins, subArgs);
     return { command: inv.command, args: inv.args, stdin: undefined, modeLabel: "codex-exec", parseMode: "plain" };
@@ -279,13 +360,15 @@ export function buildSpawnSpec(task, bins, { backgroundSession = false } = {}) {
     if (!bins.agyAvailable) {
       throw new Error("Antigravity CLI (agy) not found. Install agy or set HARNESS_MESH_AGY_BIN.");
     }
+    const model = task.model || "gemini-4-neon-high";
+    assertValidModel(model);
     const args = [
       "--input-format",
       "stream-json",
       "--output-format",
       "stream-json",
       "--model",
-      task.model || "gemini-4-neon-high",
+      model,
       "--mode",
       "auto",
       "--print-timeout",
@@ -360,11 +443,13 @@ export async function dispatchViaTransport(paths, task, options = {}) {
     if (!task.targetSessionId) {
       throw new Error("mode='queue' requires target_session_id (Codex thread UUID or exact session name).");
     }
+    assertValidSessionId(task.targetSessionId, "target_session_id");
+    const safeCwd = assertSafeCwd(task.cwd, { mustExist: true });
     const brief = buildWorkerBrief(task);
     const inv = codexInvocation(bins, ["queue", "--thread", task.targetSessionId, "--message", brief, "--resume"]);
     const runner = options.execRunner || execFileAsync;
     const { stdout, stderr } = await runner(inv.command, inv.args, {
-      cwd: task.cwd,
+      cwd: safeCwd,
       env: cleanWorkerEnv(env),
       timeout: 30_000,
       windowsHide: true,
@@ -389,6 +474,8 @@ export async function dispatchViaTransport(paths, task, options = {}) {
         "Antigravity IDE ConversationService is only reachable from inside an Antigravity process with ANTIGRAVITY_LS_ADDRESS. From Claude Code or Codex, use mode='spawn' (agy CLI) or mode='inbox'.",
       );
     }
+    if (task.model) assertValidModel(task.model);
+    const url = buildLoopbackEndpoint(env.ANTIGRAVITY_LS_ADDRESS, "/product.v1.ConversationService/CreateConversation");
     const fetchImpl = options.fetchImpl || fetch;
     const payload = {
       title: `[Mesh] ${task.title}`.slice(0, 100),
@@ -397,8 +484,9 @@ export async function dispatchViaTransport(paths, task, options = {}) {
       prompt: [{ text: buildWorkerBrief(task) }],
       ...(env.ANTIGRAVITY_PROJECT_ID ? { projectId: env.ANTIGRAVITY_PROJECT_ID } : {}),
     };
-    const resp = await fetchImpl(`http://${env.ANTIGRAVITY_LS_ADDRESS}/product.v1.ConversationService/CreateConversation`, {
+    const resp = await fetchImpl(url, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         "Connect-Protocol-Version": "1",
@@ -421,44 +509,77 @@ export async function dispatchViaTransport(paths, task, options = {}) {
   }
 
   if (mode === "spawn") {
-    const spec = options.spawnSpec || buildSpawnSpec(task, bins, { backgroundSession: options.backgroundSession === true });
+    const maxActive = Number.isInteger(options.maxActiveSpawns) ? options.maxActiveSpawns : DEFAULT_MAX_ACTIVE_SPAWNS;
+    if (activeSpawns >= maxActive) {
+      throw new Error(`Concurrent spawn limit reached (${maxActive}). Wait for active workers to finish.`);
+    }
+    const safeCwd = assertSafeCwd(task.cwd, { mustExist: true });
+    const spec =
+      options.spawnSpec ||
+      buildSpawnSpec({ ...task, cwd: safeCwd }, bins, { backgroundSession: options.backgroundSession === true });
     const spawnImpl = options.spawnImpl || spawn;
     const childEnv = cleanWorkerEnv(env, spec.extraEnv || {});
-    const logStream = fs.createWriteStream(task.logFile, { flags: "a" });
+    const logStream = fs.createWriteStream(task.logFile, { flags: "a", mode: 0o600 });
     logStream.on("error", () => {});
-    const child = spawnImpl(spec.command, spec.args, {
-      cwd: task.cwd,
-      env: childEnv,
-      shell: false,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+
+    activeSpawns += 1;
+    let released = false;
+    const releaseSpawn = () => {
+      if (!released) {
+        released = true;
+        activeSpawns = Math.max(0, activeSpawns - 1);
+      }
+    };
+
+    let child;
+    try {
+      child = spawnImpl(spec.command, spec.args, {
+        cwd: safeCwd,
+        env: childEnv,
+        shell: false,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      releaseSpawn();
+      const safeErr = redactText(err?.message || String(err)).text;
+      logStream.end(`\n[spawn error] ${safeErr}\n`);
+      throw new Error(`Worker spawn failed (${spec.modeLabel}): ${safeErr}`);
+    }
     child.stdin?.on("error", () => {});
 
-    const stdoutChunks = [];
-    const stderrChunks = [];
+    const stdoutRedactor = createStreamRedactor();
+    const stderrRedactor = createStreamRedactor();
+    let stdoutTail = "";
+    let stderrTail = "";
     let spawnErrored = false;
 
     child.once("error", (err) => {
       spawnErrored = true;
-      logStream.end(`\n[spawn error] ${err.message}\n`);
+      releaseSpawn();
+      const safeErr = redactText(err?.message || String(err)).text;
+      logStream.end(`\n[spawn error] ${safeErr}\n`);
       addTaskReport(paths, {
         task_id: task.id,
         reported_by: task.to,
         status: "failed",
-        summary: `Worker spawn failed (${spec.modeLabel}): ${err.message}`,
+        summary: `Worker spawn failed (${spec.modeLabel}): ${safeErr}`,
       });
     });
 
     child.stdout?.on("data", (chunk) => {
-      const safe = redactText(chunk.toString("utf8")).text;
-      stdoutChunks.push(safe);
-      logStream.write(safe);
+      const safe = stdoutRedactor.push(chunk);
+      if (safe) {
+        stdoutTail = appendBounded(stdoutTail, safe);
+        logStream.write(safe);
+      }
     });
     child.stderr?.on("data", (chunk) => {
-      const safe = redactText(chunk.toString("utf8")).text;
-      stderrChunks.push(safe);
-      logStream.write(`[stderr] ${safe}`);
+      const safe = stderrRedactor.push(chunk);
+      if (safe) {
+        stderrTail = appendBounded(stderrTail, safe);
+        logStream.write(`[stderr] ${safe}`);
+      }
     });
 
     if (spec.stdin !== undefined) {
@@ -468,16 +589,25 @@ export async function dispatchViaTransport(paths, task, options = {}) {
     }
 
     child.once("close", (code) => {
+      releaseSpawn();
       if (spawnErrored) return;
+      const outRest = stdoutRedactor.flush();
+      if (outRest) {
+        stdoutTail = appendBounded(stdoutTail, outRest);
+        logStream.write(outRest);
+      }
+      const errRest = stderrRedactor.flush();
+      if (errRest) {
+        stderrTail = appendBounded(stderrTail, errRest);
+        logStream.write(`[stderr] ${errRest}`);
+      }
       logStream.end(`\n[exit code: ${code}]\n`);
       const latest = getTask(paths, task.id);
       if (latest && TERMINAL_STATUSES.has(latest.status)) return;
-      const rawOut = stdoutChunks.join("");
-      const rawErr = stderrChunks.join("");
       const summary =
         code === 0
-          ? extractSummaryFromLog(rawOut, spec.parseMode)
-          : `Worker exited with code ${code}. Tail: ${redactText(rawErr || rawOut).text.slice(-800)}`;
+          ? extractSummaryFromLog(stdoutTail, spec.parseMode)
+          : `Worker exited with code ${code}. Tail: ${redactText(stderrTail || stdoutTail).text.slice(-800)}`;
       try {
         addTaskReport(paths, {
           task_id: task.id,

@@ -1,6 +1,9 @@
 import { StringDecoder } from "node:string_decoder";
+import { redactText } from "./redact.mjs";
 
 export const MCP_SUPPORTED_PROTOCOL = "2025-06-18";
+export const MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024; // 4 MiB per JSON-RPC frame
+export const MAX_CONCURRENT_REQUESTS = 16;
 
 export const MESH_TOOLS = [
   {
@@ -144,7 +147,7 @@ export function createJsonRpcHandler(toolExecutor) {
           result: {
             protocolVersion: requested,
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "harness-mesh", version: "0.1.0" },
+            serverInfo: { name: "harness-mesh", version: "0.1.1" },
           },
         };
       }
@@ -172,11 +175,12 @@ export function createJsonRpcHandler(toolExecutor) {
             },
           };
         } catch (err) {
+          const safeError = redactText(err?.message || String(err)).text;
           return {
             jsonrpc: "2.0",
             id,
             result: {
-              content: [{ type: "text", text: JSON.stringify({ ok: false, error: err?.message || String(err) }, null, 2) }],
+              content: [{ type: "text", text: JSON.stringify({ ok: false, error: safeError }, null, 2) }],
               isError: true,
             },
           };
@@ -190,9 +194,24 @@ export function createJsonRpcHandler(toolExecutor) {
   };
 }
 
-export function serveStdio(handler, stdin = process.stdin, stdout = process.stdout) {
+export function serveStdio(
+  handler,
+  stdin = process.stdin,
+  stdout = process.stdout,
+  { maxLineBytes = MAX_STDIO_LINE_BYTES, maxConcurrent = MAX_CONCURRENT_REQUESTS } = {},
+) {
   const decoder = new StringDecoder("utf8");
   let buffer = "";
+  let droppingOversized = false;
+  let inFlight = 0;
+
+  const safeWrite = (obj) => {
+    try {
+      stdout.write(`${JSON.stringify(obj)}\n`);
+    } catch {
+      // ignore broken pipe on closed peer
+    }
+  };
 
   const processLine = async (line) => {
     const trimmed = line.trim();
@@ -201,28 +220,86 @@ export function serveStdio(handler, stdin = process.stdin, stdout = process.stdo
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
+      safeWrite({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
       return;
     }
-    const reply = await handler(parsed);
-    if (reply !== undefined) {
-      stdout.write(`${JSON.stringify(reply)}\n`);
+
+    inFlight += 1;
+    if (inFlight >= maxConcurrent && typeof stdin.pause === "function") {
+      stdin.pause();
+    }
+    try {
+      const reply = await handler(parsed);
+      if (reply !== undefined) safeWrite(reply);
+    } catch (err) {
+      const id = parsed && typeof parsed === "object" && "id" in parsed ? parsed.id : null;
+      safeWrite({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32603, message: redactText(err?.message || "Internal error").text },
+      });
+    } finally {
+      inFlight = Math.max(0, inFlight - 1);
+      if (inFlight < maxConcurrent && typeof stdin.resume === "function") {
+        stdin.resume();
+      }
     }
   };
 
+  const enqueue = (line) => {
+    processLine(line).catch(() => {});
+  };
+
   stdin.on("data", (chunk) => {
-    buffer += decoder.write(chunk);
-    for (;;) {
-      const idx = buffer.indexOf("\n");
-      if (idx === -1) break;
-      const line = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 1);
-      void processLine(line);
+    const piece = typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let offset = 0;
+
+    while (offset < piece.length) {
+      const nl = piece.indexOf("\n", offset);
+      if (droppingOversized) {
+        if (nl === -1) return;
+        droppingOversized = false;
+        safeWrite({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request exceeds maximum size limit" } });
+        offset = nl + 1;
+        continue;
+      }
+
+      if (nl === -1) {
+        const tail = piece.slice(offset);
+        if (buffer.length + tail.length > maxLineBytes) {
+          buffer = "";
+          droppingOversized = true;
+          return;
+        }
+        buffer += tail;
+        return;
+      }
+
+      const segment = piece.slice(offset, nl);
+      if (buffer.length + segment.length > maxLineBytes) {
+        buffer = "";
+        safeWrite({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request exceeds maximum size limit" } });
+      } else {
+        const fullLine = buffer + segment;
+        buffer = "";
+        enqueue(fullLine);
+      }
+      offset = nl + 1;
     }
   });
 
   stdin.on("end", () => {
-    buffer += decoder.end();
-    if (buffer.trim()) void processLine(buffer);
+    const rest = decoder.end();
+    if (droppingOversized) {
+      safeWrite({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request exceeds maximum size limit" } });
+      return;
+    }
+    const finalLine = buffer + rest;
+    buffer = "";
+    if (finalLine.length > maxLineBytes) {
+      safeWrite({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request exceeds maximum size limit" } });
+    } else if (finalLine.trim()) {
+      enqueue(finalLine);
+    }
   });
 }

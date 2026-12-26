@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.OnourImpram/harness-mesh",
+  "title": "harness-mesh",
+  "description": "Local-first, zero-dependency MCP mesh connecting Claude Code, Codex, and Antigravity over Markdown task contracts and zero-token OS waits.",
+  "version": "0.1.1",
+  "repository": {
+    "url": "https://github.com/OnourImpram/harness-mesh",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "harness-mesh",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "HARNESS_MESH_TASKS_DIR",
+          "description": "Optional directory for plain-Markdown Task Contracts (defaults to <cwd>/.harness-mesh/tasks).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HARNESS_MESH_RUNTIME_DIR",
+          "description": "Optional directory for volatile runtime state (sessions, inbox, receipts, logs, signals).",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

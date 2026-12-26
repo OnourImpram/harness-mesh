@@ -1,9 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { atomicWriteText } from "./store.mjs";
+import { atomicWriteText, FORBIDDEN_KEYS } from "./store.mjs";
 
 export const VALID_INIT_CLIENTS = ["claude-code", "codex", "antigravity", "all"];
+export const SERVER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+
+export function assertValidServerName(serverName) {
+  if (
+    typeof serverName !== "string" ||
+    FORBIDDEN_KEYS.has(serverName) ||
+    !SERVER_NAME_RE.test(serverName)
+  ) {
+    throw new Error(
+      `Invalid --server-name '${String(serverName)}': must match ${SERVER_NAME_RE.source} and must not start with '-'.`,
+    );
+  }
+}
 
 /**
  * Generates exact client registration commands and config snippets for
@@ -19,10 +32,13 @@ export function buildInitPlan({
   runtimeDir,
   serverName = "harness-mesh",
   env = process.env,
+  platform = process.platform,
 }) {
   if (!VALID_INIT_CLIENTS.includes(client)) {
     throw new Error(`Invalid --client '${client}'. Expected one of: ${VALID_INIT_CLIENTS.join(", ")}`);
   }
+  assertValidServerName(serverName);
+
   const targets = client === "all" ? ["claude-code", "codex", "antigravity"] : [client];
   const envMap = {};
   if (tasksDir) envMap.HARNESS_MESH_TASKS_DIR = path.resolve(tasksDir);
@@ -38,7 +54,7 @@ export function buildInitPlan({
       method: "official-cli",
       command: "claude",
       args,
-      printable: `claude ${args.map(quoteArg).join(" ")}`,
+      printable: `claude ${args.map((a) => quoteArg(a, platform)).join(" ")}`,
     };
   }
 
@@ -48,7 +64,7 @@ export function buildInitPlan({
       method: "official-cli",
       command: "codex",
       args,
-      printable: `codex ${args.map(quoteArg).join(" ")}`,
+      printable: `codex ${args.map((a) => quoteArg(a, platform)).join(" ")}`,
     };
   }
 
@@ -71,22 +87,36 @@ export function buildInitPlan({
 }
 
 export function applyAntigravityConfig(configPath, serverName, entry) {
-  let existing = { mcpServers: {} };
+  assertValidServerName(serverName);
+  let existing = { mcpServers: Object.create(null) };
   if (fs.existsSync(configPath)) {
     const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       throw new Error(`Invalid JSON object in ${configPath}`);
     }
-    existing = parsed;
-    if (typeof existing.mcpServers !== "object" || existing.mcpServers === null || Array.isArray(existing.mcpServers)) {
-      existing.mcpServers = {};
+    const safeServers = Object.create(null);
+    if (typeof parsed.mcpServers === "object" && parsed.mcpServers !== null && !Array.isArray(parsed.mcpServers)) {
+      for (const [k, v] of Object.entries(parsed.mcpServers)) {
+        if (!FORBIDDEN_KEYS.has(k)) safeServers[k] = v;
+      }
     }
+    existing = { ...parsed, mcpServers: safeServers };
   }
   existing.mcpServers[serverName] = entry;
-  atomicWriteText(configPath, `${JSON.stringify(existing, null, 2)}\n`);
+  atomicWriteText(configPath, `${JSON.stringify(existing, null, 2)}\n`, { mode: 0o600 });
   return { updated: true, configPath, serverName };
 }
 
-function quoteArg(arg) {
-  return /\s/.test(arg) ? `"${arg}"` : arg;
+/**
+ * Shell-safe quoting for printable copy-paste commands.
+ * Never affects `--apply` execution (which uses execFile with argv arrays and shell: false).
+ */
+export function quoteArg(arg, platform = process.platform) {
+  const s = String(arg);
+  if (/^[A-Za-z0-9_./:=+-]+$/u.test(s)) return s;
+  if (platform === "win32") {
+    // PowerShell single-quoted strings treat everything literally except ''
+    return `'${s.replaceAll("'", "''")}'`;
+  }
+  return `'${s.replaceAll("'", "'\\''")}'`;
 }

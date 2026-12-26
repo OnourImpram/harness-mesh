@@ -15,13 +15,13 @@ const SKIP_DIRS = new Set([".git", "node_modules"]);
 const ALLOWED_PLACEHOLDER_USERS = new Set(["you", "user", "username", "alice", "bob", "runner", "example", "dev"]);
 
 const RULES = [
-  ["private_key", /-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----/u],
+  ["private_key", /-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA |ENCRYPTED )?PRIVATE KEY-----/u],
   ["anthropic_api_key", /\bsk-ant-[A-Za-z0-9_-]{20,}/u],
   ["openai_api_key", /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}/u],
   ["xai_api_key", /\bxai-[A-Za-z0-9]{20,}/u],
   ["google_api_key", /\bAIza[A-Za-z0-9_-]{30,}/u],
   ["google_oauth_token", /\bya29\.[A-Za-z0-9._-]{20,}/u],
-  ["github_token", /\bgh[pousr]_[A-Za-z0-9]{30,}/u],
+  ["github_token", /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})/u],
   ["slack_token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/u],
   ["sentry_token", /\bsntryu_[A-Za-z0-9]{20,}/u],
   ["aws_access_key", /\bAKIA[0-9A-Z]{16}\b/u],
@@ -117,8 +117,13 @@ function runSelfTest() {
         expectedType: "github_token",
       },
       {
+        name: "canary-github-pat.txt",
+        text: `token=${["github", "pat", "11AAAAAA0123456789abcdefghijk"].join("_")}\n`,
+        expectedType: "github_token",
+      },
+      {
         name: "canary-pem.txt",
-        text: `${["-----BEGIN", "PRIVATE", "KEY-----"].join(" ")}\n`,
+        text: `${["-----BEGIN", "ENCRYPTED", "PRIVATE", "KEY-----"].join(" ")}\n`,
         expectedType: "private_key",
       },
       {

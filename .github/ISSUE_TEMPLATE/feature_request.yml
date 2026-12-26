@@ -1,0 +1,18 @@
+name: Feature Request
+description: Propose a new harness transport, CLI workflow, or protocol improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What cross-harness workflow friction does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: How does this fit the zero-dependency, local-first, plain-Markdown contract model?
+    validations:
+      required: true

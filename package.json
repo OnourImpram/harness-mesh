@@ -1,6 +1,7 @@
 {
   "name": "harness-mesh",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "mcpName": "io.github.OnourImpram/harness-mesh",
   "description": "Local-first, zero-dependency MCP mesh connecting Claude Code, Codex, and Antigravity over Markdown task contracts and zero-token OS waits.",
   "keywords": [
     "mcp",
@@ -37,7 +38,8 @@
     "CHANGELOG.md",
     "SECURITY.md",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "server.json"
   ],
   "scripts": {
     "start": "node bin/harness-mesh.mjs serve",

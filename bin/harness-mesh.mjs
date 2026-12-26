@@ -4,16 +4,19 @@
  * Zero external runtime dependencies; Node >= 22 ESM.
  */
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { applyAntigravityConfig, buildInitPlan } from "../src/init.mjs";
 import { createJsonRpcHandler, serveStdio } from "../src/mcp.mjs";
+import { redactText } from "../src/redact.mjs";
 import {
   addTaskReport,
   createTask,
   ensureDirs,
+  FORBIDDEN_KEYS,
   getTask,
   listInbox,
   listRegisteredSessions,
@@ -27,7 +30,7 @@ import { discoverLivePeers, dispatchViaTransport, resolveBinaries } from "../src
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 export function createMeshExecutor(paths, options = {}) {
   const env = options.env || process.env;
@@ -43,7 +46,7 @@ export function createMeshExecutor(paths, options = {}) {
         const includeTasks = args.include_tasks !== false;
         const limit = Number.isInteger(args.task_limit) ? args.task_limit : 15;
         const registered = listRegisteredSessions(paths);
-        const live = await discoverLivePeers(env, platform);
+        const live = await discoverLivePeers(env, platform, { fetchImpl: options.fetchImpl });
         return {
           ok: true,
           paths: { tasksDir: paths.tasksDir, runtimeDir: paths.runtimeDir },
@@ -62,6 +65,7 @@ export function createMeshExecutor(paths, options = {}) {
           fetchImpl: options.fetchImpl,
           spawnImpl: options.spawnImpl,
           spawnSpec: options.spawnSpec,
+          maxActiveSpawns: options.maxActiveSpawns,
         });
         return {
           ok: true,
@@ -135,12 +139,12 @@ export async function runDoctor(paths, env = process.env, platform = process.pla
   let dirsError = "";
   try {
     ensureDirs(paths);
-    const probeFile = path.join(paths.runtimeDir, `.doctor-probe-${process.pid}`);
-    fs.writeFileSync(probeFile, "ok\n", "utf8");
+    const probeFile = path.join(paths.runtimeDir, `.doctor-probe-${process.pid}-${randomBytes(6).toString("hex")}`);
+    fs.writeFileSync(probeFile, "ok\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
     fs.unlinkSync(probeFile);
     dirsWritable = true;
   } catch (err) {
-    dirsError = err?.message || String(err);
+    dirsError = redactText(err?.message || String(err)).text;
   }
   checks.push({
     name: "storage_writable",
@@ -204,7 +208,7 @@ export function parseListFlag(value) {
 
 export function parseCliArgs(argv) {
   const positionals = [];
-  const flags = {};
+  const flags = Object.create(null);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--") {
@@ -214,9 +218,11 @@ export function parseCliArgs(argv) {
     if (token.startsWith("--")) {
       const eq = token.indexOf("=");
       if (eq !== -1) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
+        const key = token.slice(2, eq);
+        if (key && !FORBIDDEN_KEYS.has(key)) flags[key] = token.slice(eq + 1);
       } else {
         const key = token.slice(2);
+        if (!key || FORBIDDEN_KEYS.has(key)) continue;
         const next = argv[i + 1];
         if (next !== undefined && !next.startsWith("-")) {
           flags[key] = next;
@@ -278,6 +284,7 @@ async function runInitCommand(flags, env = process.env, platform = process.platf
     runtimeDir: typeof flags["runtime-dir"] === "string" ? flags["runtime-dir"] : env.HARNESS_MESH_RUNTIME_DIR,
     serverName,
     env,
+    platform,
   });
 
   if (!apply) {
@@ -309,7 +316,7 @@ async function runInitCommand(flags, env = process.env, platform = process.platf
         windowsHide: true,
         env,
       });
-      results.claudeCode = { applied: true, output: `${stdout || ""}${stderr || ""}`.trim() };
+      results.claudeCode = { applied: true, output: redactText(`${stdout || ""}${stderr || ""}`).text.trim() };
     }
   }
 
@@ -329,7 +336,7 @@ async function runInitCommand(flags, env = process.env, platform = process.platf
         windowsHide: true,
         env,
       });
-      results.codex = { applied: true, output: `${stdout || ""}${stderr || ""}`.trim() };
+      results.codex = { applied: true, output: redactText(`${stdout || ""}${stderr || ""}`).text.trim() };
     }
   }
 
@@ -462,7 +469,8 @@ if (isEntrypoint) {
       if (code !== 0) process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`${JSON.stringify({ ok: false, error: err?.message || String(err) })}\n`);
+      const safeError = redactText(err?.message || String(err)).text;
+      process.stderr.write(`${JSON.stringify({ ok: false, error: safeError })}\n`);
       process.exitCode = 1;
     },
   );
