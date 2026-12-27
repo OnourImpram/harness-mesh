@@ -6,6 +6,8 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933.svg)](package.json)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen.svg)](package.json)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-onourimpram-harness-mesh-3357a955/badge.svg)](https://www.tensorblock.co/mcp/servers/github-onourimpram-harness-mesh-3357a955)
+
 
 Local-first, zero-dependency MCP mesh that lets **Claude Code**, **Codex**, and **Antigravity** discover live peer sessions, dispatch plain-Markdown task contracts, wait at zero token cost via OS file watches, and enforce Maker != Checker review hygiene.
 
