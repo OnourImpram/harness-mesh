@@ -1,6 +1,7 @@
 # harness-mesh
 
 [![CI](https://github.com/OnourImpram/harness-mesh/actions/workflows/check.yml/badge.svg)](https://github.com/OnourImpram/harness-mesh/actions/workflows/check.yml)
+[![Glama MCP](https://glama.ai/mcp/servers/OnourImpram/harness-mesh/badge)](https://glama.ai/mcp/servers/OnourImpram/harness-mesh)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933.svg)](package.json)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen.svg)](package.json)
@@ -176,6 +177,14 @@ npm run doctor
 | Antigravity `mode="ide"` from external MCP clients | **Environment-gated** | Antigravity MCP host processes typically omit `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`. From Claude Code or Codex, use `mode="spawn"` (`agy` CLI) or `mode="inbox"`. |
 | Windows npm `codex.cmd` in custom paths | **Env-override supported** | Standard `%APPDATA%/npm/.../codex.js` and `codex.exe` on `PATH` are auto-discovered; non-standard nvm/volta layouts can set `HARNESS_MESH_CODEX_JS` or `HARNESS_MESH_CODEX_BIN`. |
 | Multi-machine / cloud sync | **Out of scope** | Strictly local-first by design. Sync `HARNESS_MESH_TASKS_DIR` via Git or your vault if needed; keep runtime state local. |
+
+## Glama MCP Directory
+
+`harness-mesh` is listed on the [Glama MCP Server Directory](https://glama.ai/mcp/servers/OnourImpram/harness-mesh), where you can browse its 7 tools, check its quality score, or test the server online with [MCP Inspector](https://glama.ai/mcp/inspector).
+
+<a href="https://glama.ai/mcp/servers/OnourImpram/harness-mesh">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/OnourImpram/harness-mesh/badge" alt="harness-mesh MCP server on Glama" />
+</a>
 
 ## Related Projects
 

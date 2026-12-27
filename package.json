@@ -29,7 +29,7 @@
     "node": ">=22.0.0"
   },
   "bin": {
-    "harness-mesh": "./bin/harness-mesh.mjs"
+    "harness-mesh": "bin/harness-mesh.mjs"
   },
   "files": [
     "bin/",
