@@ -1,6 +1,7 @@
 # harness-mesh
 
 [![CI](https://github.com/OnourImpram/harness-mesh/actions/workflows/check.yml/badge.svg)](https://github.com/OnourImpram/harness-mesh/actions/workflows/check.yml)
+[![npm](https://img.shields.io/npm/v/harness-mesh.svg)](https://www.npmjs.com/package/harness-mesh)
 [![Glama MCP](https://glama.ai/mcp/servers/OnourImpram/harness-mesh/badge)](https://glama.ai/mcp/servers/OnourImpram/harness-mesh)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933.svg)](package.json)
@@ -62,52 +63,41 @@ Running Claude Code, Codex, and Antigravity side-by-side usually degrades into m
 Requires **Node.js `>=22.0.0`**.
 
 ```bash
-git clone https://github.com/OnourImpram/harness-mesh.git
-cd harness-mesh
-
-# 1. Verify environment, storage paths, and installed peer CLIs
-node bin/harness-mesh.mjs doctor
+# 1. Verify environment, storage paths, and installed peer CLIs (no clone required)
+npx -y harness-mesh doctor
 
 # 2. Preview exact registration commands for Claude Code, Codex, and Antigravity (dry-run)
-node bin/harness-mesh.mjs init --client=all
+npx -y harness-mesh init --client=all
 
 # Optional: point Markdown task contracts at a shared Obsidian / Mneme folder
-node bin/harness-mesh.mjs init --client=all --tasks-dir /path/to/your/tasks
+npx -y harness-mesh init --client=all --tasks-dir /path/to/your/tasks
 ```
 
 ### Registering the 3 Harnesses
 
-Either run the exact printed commands from `init`, or pass `--apply` to merge the Antigravity config atomically and invoke the official `claude mcp add` / `codex mcp add` CLIs:
-
-```bash
-# Dry-run first (recommended)
-node bin/harness-mesh.mjs init --client=all
-
-# Apply automatically (runs official claude/codex mcp add + atomic Antigravity JSON merge)
-node bin/harness-mesh.mjs init --client=all --apply
-```
-
-Manual equivalents:
+Register directly via `npx` (recommended) or install globally (`npm install -g harness-mesh`):
 
 - **Claude Code:**
   ```bash
-  claude mcp add --scope user harness-mesh -- node /abs/path/to/harness-mesh/bin/harness-mesh.mjs serve
+  claude mcp add --scope user harness-mesh -- npx -y harness-mesh serve
   ```
 - **Codex:**
   ```bash
-  codex mcp add harness-mesh -- node /abs/path/to/harness-mesh/bin/harness-mesh.mjs serve
+  codex mcp add harness-mesh -- npx -y harness-mesh serve
   ```
 - **Antigravity** (`~/.gemini/config/mcp_config.json` under `mcpServers`):
   ```json
   {
     "mcpServers": {
       "harness-mesh": {
-        "command": "node",
-        "args": ["/abs/path/to/harness-mesh/bin/harness-mesh.mjs", "serve"]
+        "command": "npx",
+        "args": ["-y", "harness-mesh", "serve"]
       }
     }
   }
   ```
+
+Or run from a local checkout (`git clone https://github.com/OnourImpram/harness-mesh.git`) with `node bin/harness-mesh.mjs init --client=all --apply` (invokes official `claude mcp add` / `codex mcp add` and merges Antigravity JSON atomically).
 
 Optional environment variables in the MCP server entry:
 

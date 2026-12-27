@@ -11,8 +11,10 @@
   "packages": [
     {
       "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "harness-mesh",
       "version": "0.1.1",
+      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
       },
